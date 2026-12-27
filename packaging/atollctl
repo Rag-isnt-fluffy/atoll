@@ -1,0 +1,95 @@
+#!/bin/sh
+# Thin wrapper around the org.atoll.Atoll D-Bus interface.
+set -eu
+
+BUS_NAME=org.atoll.Atoll
+OBJECT=/Atoll
+IFACE=org.atoll.Atoll
+
+usage() {
+    cat <<'USAGE'
+Usage: atollctl <command> [arguments]
+
+  outputs                      show audio outputs and switching status
+  output <id>                  select/connect an output from that list
+  release-audio                release Bluetooth headphones for another device
+  focus <start|pause|stop|extend|next|status>
+  toggle                       expand or collapse the island
+  expand                       expand the island
+  collapse                     collapse the island
+  dismiss                      dismiss the current activity
+  action <id>                  run an island action, e.g. quickActions, dnd, next
+  text <icon> <text>           show a one-line message
+  progress <icon> <0-100> <t>  show a progress readout
+  share <file> [file...]       offer files to nearby devices
+  settings                     open the settings window
+  reload                       re-read ~/.config/atoll/atoll.json
+  version                      print the running version
+  quit                         stop the island
+
+Examples:
+  atollctl text drive-harddisk "Backup finished"
+  atollctl progress cloud-upload 64 "Uploading"
+  atollctl share ~/Pictures/holiday.jpg
+  atollctl action quickActions
+  atollctl settings
+
+The ids accepted by `action` are listed in docs/controls.md.
+USAGE
+}
+
+call() {
+    method=$1
+    shift
+    exec gdbus call --session --dest "$BUS_NAME" --object-path "$OBJECT" \
+        --method "$IFACE.$method" "$@" >/dev/null
+}
+
+[ $# -ge 1 ] || { usage; exit 1; }
+
+command=$1
+shift
+
+case "$command" in
+    outputs) exec gdbus call --session --dest "$BUS_NAME" --object-path "$OBJECT" --method "$IFACE.audioOutputs" ;;
+    output) [ $# -eq 1 ] || { usage; exit 1; }; call selectAudioOutput "$1" ;;
+    release-audio) call releaseAudio ;;
+    toggle|expand|collapse|dismiss|quit) call "$command" ;;
+    focus) exec gdbus call --session --dest "$BUS_NAME" --object-path "$OBJECT" --method "$IFACE.focus" "${1-status}" ;;
+    reload) call reloadConfig ;;
+    action) [ $# -eq 1 ] || { usage; exit 1; }; call action "$1" ;;
+    settings)
+        if gdbus call --session --dest "$BUS_NAME" --object-path "$OBJECT" \
+                --method "$IFACE.settings" >/dev/null 2>&1; then
+            exit 0
+        fi
+        exec atoll --settings
+        ;;
+    version)
+        gdbus call --session --dest "$BUS_NAME" --object-path "$OBJECT" \
+            --method "$IFACE.version" | tr -d "(),'"
+        ;;
+    text)
+        [ $# -eq 2 ] || { usage; exit 1; }
+        call showText "$1" "$2"
+        ;;
+    progress)
+        [ $# -eq 3 ] || { usage; exit 1; }
+        call showProgress "$1" "$2" "$3"
+        ;;
+    share)
+        [ $# -ge 1 ] || { usage; exit 1; }
+        list=""
+        for path in "$@"; do
+            case "$path" in
+                /*) absolute=$path ;;
+                *) absolute=$PWD/$path ;;
+            esac
+            escaped=$(printf '%s' "$absolute" | sed "s/'/\\\\'/g")
+            list="$list'$escaped',"
+        done
+        call share "[${list%,}]"
+        ;;
+    -h|--help|help) usage ;;
+    *) usage; exit 1 ;;
+esac
